@@ -6,9 +6,10 @@ from scipy.spatial.transform import Rotation as R
 import os
 import csv
 import re 
+import subprocess
 
 bond_dists ={'C-C':1.53,'C=C':1.35,'long C-C':1.64,'CO2 C-O':1.27,'C=O':1.23,'C-O':1.35,'C=N':1.35,'C-S':1.71,'S--N':2.45,'N-H':1.05,'C-N':1.382,'O-H':1.05}
-threshold = 0.05
+threshold = 0.25
 
 def get_atom_clashes(universe,atom_indices,threshold):
     # Create an AtomGroup for the specified atom indices
@@ -171,22 +172,61 @@ def write_universe(directory:str, filename:str, universe:mda.core.universe.Unive
     universe.atoms.write(file_path)
     print(f"File '{filename}' has been written in '{directory}'.")
 
-def edit_protein_files(directory,file_name):
-    '''
-    OBJECTIVE:
-    Edit the protein file to search for protein subunits (ending in OXT)
-    to add "TER" needed for this pdb file to be amber readable
-    '''
+def edit_protein_files(directory, file_name, extra_resnames=None):
+    """
+    Add 'TER' after the last atom of selected residue names (default: OXT-containing residues).
+    extra_resnames: list of residue names (e.g. ['ACE', 'NME']) for which
+                    a TER should be added after their last atom.
+    """
+    if extra_resnames is None:
+        extra_resnames = []
+
     file_path = directory + file_name
-    # edit the protein file to add the TER labels needed for Amber forcefield generation 
+
     with open(file_path, 'r') as infile:
         lines = infile.readlines()
+
     with open(file_path, 'w') as outfile:
-        for line in lines:
+        prev_key = None  # (resname, chainID, resnum)
+
+        for i, line in enumerate(lines):
             outfile.write(line)
-            if " OXT " in line:  # Check if the line contains the atom name "OXT"
+
+            if not line.startswith(("ATOM", "HETATM")):
+                prev_key = None
+                continue
+
+            # Parse residue info
+            resname = line[17:20].strip()
+            chain   = line[21].strip()
+            resnum  = line[22:26].strip()
+
+            current_key = (resname, chain, resnum)
+
+            # Look ahead: does the next ATOM/HETATM belong to a different residue?
+            next_is_new_residue = False
+            if i + 1 < len(lines):
+                nxt = lines[i+1]
+                if nxt.startswith(("ATOM", "HETATM")):
+                    next_key = (nxt[17:20].strip(), nxt[21].strip(), nxt[22:26].strip())
+                    next_is_new_residue = (next_key != current_key)
+                else:
+                    # Next line is not atom → current residue definitely ends here
+                    next_is_new_residue = True
+            else:
+                # End of file → residue ends
+                next_is_new_residue = True
+
+            # Condition 1: original OXT behavior
+            if " OXT " in line:
                 outfile.write("TER\n")
-    print('Edited ',file_path,' for Amber')
+
+            # Condition 2: user-specified resnames
+            if resname in extra_resnames and next_is_new_residue:
+                outfile.write("TER\n")
+
+    print("Edited", file_path, "for Amber")
+
 
 def determine_index_shift(original_u,merged_u,original_indexes):
     num_atom_diff = len(merged_u.atoms)-len(original_u.atoms)
@@ -417,12 +457,13 @@ def get_substrate_aka_indexes(substrate_atoms:mda.core.universe.Universe):
 
     C2_coords = substrate_atoms.positions[C2_index]
     
-    # Find the carboxylic acid carbons 
+    # Find the carboxylic acid carbon (C3)
     if len(potential_C3_O2_O3_pairs) == 1: # this is our only guess
         C3_index = list(potential_C3_O2_O3_pairs.keys())[0]
         O2_index = potential_C3_O2_O3_pairs[C3_index][0]  
         O3_index = potential_C3_O2_O3_pairs[C3_index][1] 
     else:
+        print('C3 Not yet found checking C2-C3 distance')
         found_C3 = False
         for i in list(potential_C3_O2_O3_pairs.keys()):
             curr_dist = get_dist(C2_coords,substrate_atoms.positions[i]) # C2 and C3 should be 1.53 A apart
@@ -436,7 +477,17 @@ def get_substrate_aka_indexes(substrate_atoms:mda.core.universe.Universe):
                     O2_index = potential_C3_O2_O3_pairs[C3_index][0]  
                     O3_index = potential_C3_O2_O3_pairs[C3_index][1]  
                     found_C3 = True
-
+            else: # try an elongated C-C bond 
+                C_C_err = abs(curr_dist - bond_dists['long C-C'])
+                if C_C_err < threshold: 
+                    if found_C3 == True:
+                        print('UH OH! More than one carboxylic acid carbon was found')
+                        return None
+                    else:
+                        C3_index = i    
+                        O2_index = potential_C3_O2_O3_pairs[C3_index][0]  
+                        O3_index = potential_C3_O2_O3_pairs[C3_index][1]  
+                        found_C3 = True
     
     substrate_important_indexes = {'C2':C2_index,
                                    'O1':O1_index,
@@ -681,7 +732,8 @@ def get_ini_indexes(ini_atoms):
     else:
         C2_index = potential_C2_indexes[0]
         C2_coords = ini_atoms.atoms[C2_index].position
-
+    
+    print('C2',C2_coords)
     # search for O1
     ini_O_indexes = [i for i, x in enumerate(ini_atom_types) if x == 'O']
     potential_O1_indexes = []
@@ -698,7 +750,8 @@ def get_ini_indexes(ini_atoms):
         return None
     else:
         O1_index = potential_O1_indexes[0]
-       
+    
+    print('O1', ini_atoms.atoms[O1_index].position)  
     # search for C3
     potential_C3_indexes = []
     for i in ini_C_indexes:
@@ -712,9 +765,21 @@ def get_ini_indexes(ini_atoms):
                 potential_C3_indexes.append(i)
 
     if len(potential_C3_indexes) == 0:
-        print('ERROR FINDING C3 ATOM, NO ATOMS FOUND')
-        return None
-    elif len(potential_C3_indexes) == 1:
+        print('ERROR FINDING C3 ATOM, REDUCING THRESHOLD')
+        for i in ini_C_indexes:
+            if i == C1_index or i == C2_index:
+                continue
+            else:
+                curr_C_coords = ini_atoms.positions[i]
+                curr_dist = get_dist(C2_coords,curr_C_coords)
+                curr_err = abs(curr_dist-bond_dists['C-C'])
+                if curr_err < threshold:
+                    potential_C3_indexes.append(i)
+        if len(potential_C3_indexes) == 0:
+            print('COULD NOT FIND C3, EXITING')
+            return None
+        
+    if len(potential_C3_indexes) == 1:
         C3_index = potential_C3_indexes[0] 
         CO2_oxygens = find_adjacent_oxygens(ini_atoms,C3_index)   
     else:
@@ -729,11 +794,11 @@ def get_ini_indexes(ini_atoms):
                 refined_CO2_oxygens.append(curr_CO2_oxygens)
 
         if len(refined_C3_indexes) != 1:
-            print('COULD NOT FIND C3')
+            print('COULD NOT FIND C3, EXITING')
             return None
         else:
             C3_index = refined_C3_indexes[0]
-            print(ini_atoms.atoms[C3_index].position)
+            #print(ini_atoms.atoms[C3_index].position)
             CO2_oxygens = refined_CO2_oxygens[0]
     INI_important_indexes = {'C1':C1_index,'C2':C2_index,'C3':C3_index,'O1':O1_index,'CO2_0':CO2_oxygens[0],'CO2_1':CO2_oxygens[1]}
     return INI_important_indexes
@@ -869,7 +934,7 @@ def write_MM_orca_script(active_atoms_str,total_MM_charge,output_path,file_name)
     
     print(f"MM File processed and saved as {output_file}")
 
-def write_QMMM_orca_script(QM_atoms_str,active_atoms_str,total_QM_charge,output_path,file_name,fixed_atoms_str=None):
+def write_QMMM_orca_script(QM_atoms_str,active_atoms_str,total_QM_charge,output_path,file_name,fixed_atoms_str=None,pdb_file_name='mm_opt.pdb'):
     # Define the input and output file paths
     input_file = "scripts/template_QMMM_script.inp"    
     # Open the input file and read its contents
@@ -885,7 +950,7 @@ def write_QMMM_orca_script(QM_atoms_str,active_atoms_str,total_QM_charge,output_
         content = content.replace("OptRegion_FixedAtoms {} end", "", 1)  # Third occurrence
         
     # Add the custom line to the end
-    custom_line = "*pdbfile " + str(total_QM_charge) +" 1 mm_opt.pdb\n"
+    custom_line = "*pdbfile " + str(total_QM_charge) +" 1 "+pdb_file_name+"\n"
     content += custom_line
     
     # Write the modified content to the output file
@@ -1028,3 +1093,77 @@ def find_bonded_atoms(universe, atom_index):
         to_explore.update(neighbors - bonded_atoms)
     
     return bonded_atoms
+
+def extract_potential_energy(md_output_file_path):
+    """
+    Extracts the step numbers and potential energy (EPtot) values from an Amber output file (equil.out).
+    Parameters:
+        file_path (str): Path to the Amber output file.
+    Returns:
+        tuple: Two lists - one with step numbers and one with potential energies.
+    """
+    steps = []
+    potential_energies = []
+
+    # Regular expression to match the relevant lines
+    step_pattern = re.compile(r"NSTEP\s+=\s+(\d+)")
+    energy_pattern = re.compile(r"EPtot\s+=\s+([\-\d\.]+)")
+
+    with open(md_output_file_path, 'r') as file:
+        step = None
+        for line in file:
+            # Check for step number
+            step_match = step_pattern.search(line)
+            if step_match:
+                step = int(step_match.group(1))
+
+            # Check for potential energy
+            energy_match = energy_pattern.search(line)
+            if energy_match and step is not None:
+                potential_energy = float(energy_match.group(1))
+                steps.append(step)
+                potential_energies.append(potential_energy)
+                step = None  # Reset step to ensure correct pairing
+    # the last value is fluctuations
+    steps = steps[:-1]
+    potential_energies = potential_energies[:-1]
+    return steps, potential_energies
+
+def write_cpptraj_input(md_output_file_path,frame_number):
+    cpptraj_content = f"""parm complex_solvated.prmtop
+        trajin mdcrd_equil.nc {frame_number} {frame_number}
+        autoimage :1-1114
+        trajout equil_min_energy_frame.pdb
+        go
+        quit
+        """
+    with open(md_output_file_path + "cpptraj.in", "w") as file:
+        file.write(cpptraj_content)
+    print("cpptraj.in written successfully!")
+    return None
+
+
+def find_lowest_energy_frame(md_directory,md_filename,start_frame_to_search):
+    steps, all_energies = extract_potential_energy(md_directory+md_filename)
+    energies_to_search = all_energies[start_frame_to_search:]
+    min_energy = min(energies_to_search)
+    min_frame = start_frame_to_search + energies_to_search.index(min_energy)
+    # cpptraj uses 1 indexing 
+    write_cpptraj_input(md_directory,min_frame + 1)
+    
+    # Run the bash script from the specified directory
+    result = subprocess.run(
+        ["bash", "/projects/p30041/gbf4422/Generate_QMMM_Geometries/scripts/format_MD.sh", md_directory],
+        capture_output=True,
+        text=True
+    )
+    if result.returncode != 0:
+        print("Error: Cpptraj Script failed.")
+        print(result.stderr)  # Print the error output
+        print(result.stdout)
+    else:
+        print('tleap for MD processing was successful')
+        #print(result.stdout)  # Print the normal output
+    
+    
+    
