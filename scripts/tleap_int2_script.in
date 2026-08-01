@@ -1,0 +1,17 @@
+source leaprc.protein.ff14SB
+source leaprc.gaff2
+source leaprc.water.tip3p
+loadamberparams	frcmod.ionsjc_tip3p
+loadamberparams frcmod.ions234lm_1264_tip3p
+
+loadamberparams INO.frcmod
+INO = loadMol2 INO.mol2
+
+receptor = loadPDB receptor.pdb
+
+complex = combine {receptor INO} 
+
+saveamberparm complex qm_complex.prmtop qm_complex.inpcrd
+savepdb complex qm_complex.pdb
+
+quit

@@ -7,6 +7,8 @@ import os
 import csv
 import re 
 import subprocess
+from typing import Union, List
+
 
 bond_dists ={'C-C':1.53,'C=C':1.35,'long C-C':1.64,'CO2 C-O':1.27,'C=O':1.23,'C-O':1.35,'C=N':1.35,'C-S':1.71,'S--N':2.45,'N-H':1.05,'C-N':1.382,'O-H':1.05}
 threshold = 0.25
@@ -156,6 +158,33 @@ def optimize_angles(initial_guess,C1_coords,C2_coords,O1_coords,C3_coords,angles
     
     return result.x
 
+def optimize_angles_updated(initial_guess,angle_groups,angles):
+    '''
+    OBJECTIVE: 
+    Identify the coordinate of atom R (initial_guess) that lead to the angles
+    C1-C2-R, O1-C2-R, C3-C2-R given in angles
+    '''
+    # Flatten initial guess as midpoint of each set of centers
+    # Set up optimization
+    tolerance = 1e-6
+    max_dist = 1.382
+    bounds = [(C2_coords[0]-max_dist,C2_coords[0]+max_dist),(C2_coords[1]-max_dist,C2_coords[1]+max_dist),(C2_coords[2]-max_dist,C2_coords[2]+max_dist)]
+    result = minimize(
+        combined_angle_objective,
+        initial_guess,
+        args=(C1_coords,C2_coords,O1_coords,C3_coords,angles),
+        tol=tolerance,
+        bounds=bounds
+    )
+    
+    # Check for successful optimization
+    if result.success or result.fun < tolerance:
+        print('CONVERGED')
+    else:
+        print('NOT CONVERGED')
+    
+    return result.x
+
 def write_universe(directory:str, filename:str, universe:mda.core.universe.Universe):
     '''
     OBJECTIVE: 
@@ -226,7 +255,6 @@ def edit_protein_files(directory, file_name, extra_resnames=None):
                 outfile.write("TER\n")
 
     print("Edited", file_path, "for Amber")
-
 
 def determine_index_shift(original_u,merged_u,original_indexes):
     num_atom_diff = len(merged_u.atoms)-len(original_u.atoms)
@@ -610,71 +638,31 @@ def simplify_integer_list(int_list):
 
     return ' '.join(ranges)
 
-def get_atoms_by_distance(mol_universe:mda.Universe,dist1:float,dist2:float,atom_id:int):
-    
-    # get atoms a certain distance away from the carbonyl carbon  
-    QM_shell= mol_universe.select_atoms("(around " + str(dist1) + " index " + str(atom_id) + ") or resname MG")
-    # get the residues those atoms belong to
-    QM_residues = set([atom.residue for atom in QM_shell])
-    # do the same for the active atoms (which should include the QM atoms) 
-    active_atoms = mol_universe.select_atoms("(around " + str(dist2) + " index " + str(atom_id) + ") or resname MG")
-    active_residues = set([atom.residue for atom in active_atoms])
-
-    # get all the atoms that belong to the residues for each of these groups 
-    QM_atoms = mol_universe.select_atoms(" or ".join([f"resid {residue.resid}" for residue in QM_residues]))
-    QM_atoms_indexes = [curr_atom.index for curr_atom in QM_atoms]
-    active_atoms = mol_universe.select_atoms(" or ".join([f"resid {residue.resid}" for residue in active_residues]))
-    active_atoms_indexes = [curr_atom.index for curr_atom in active_atoms]
-    # find the fixed atoms 
-    fixed_atoms = mol_universe.select_atoms(f"around 2.5 index {' '.join(map(str, active_atoms_indexes))}")
-    fixed_atoms_indexes = [curr_atom.index for curr_atom in fixed_atoms]
-    
-    return QM_residues, active_residues, QM_atoms_indexes,active_atoms_indexes,fixed_atoms_indexes
-
-def get_MM_atoms_by_distance(mol_universe:mda.Universe,dist1:float,atom_id:int,additional_active_resids:list):
-    if additional_active_resids is not None:
-        added_active_resid_str = f"or resid {' or resid '.join(map(str, additional_active_resids))}"
+def get_atoms_by_distance(mol_universe:mda.Universe, distance:float, atom_id:int, additional_resids=None, add_water:bool=True, water_distance:float=3.0, solvated_residue:float=None):
+    # if we want additional residues included in the selection 
+    if additional_resids is not None:
+        added_resid_str = f"or resid {' or resid '.join(map(str, additional_resids))}"
     else:
-        added_active_resid_str = ''
-    selection_str = "(around " + str(dist1) + " index " + str(atom_id) + ") " + added_active_resid_str    
-    # get atoms a certain distance away from the carbonyl carbon  
-    atom_shell= mol_universe.select_atoms(selection_str)  
-    # get the residues those atoms belong to
-    active_residues = set([atom.residue for atom in atom_shell])
-
-    # get all the atoms that belong to the residues for each of these groups 
-    active_atoms = mol_universe.select_atoms(" or ".join([f"resid {residue.resid}" for residue in active_residues]))
-    active_atoms_indexes = [curr_atom.index for curr_atom in active_atoms]
-    
-    return active_residues, active_atoms_indexes
-
-def get_water_by_distance(mol_universe:mda.Universe,dist1:float,dist2:float,dist3:float,atom_id:int,intermediate:str,additional_QM_resids=None,additional_active_resids=None):
-    if additional_QM_resids is not None:
-        added_QM_resid_str = f"or resid {' or resid '.join(map(str, additional_QM_resids))}"
+        added_resid_str = ''
+    # if we are going to add water
+    if add_water == True and solvated_residue is not None:
+        water_str = f"or ((around {water_distance} resname {solvated_residue}) and resname WAT)"
     else:
-        added_QM_resid_str = ''
-    if additional_active_resids is not None:
-        added_active_resid_str = f"or resid {' or resid '.join(map(str, additional_active_resids))}"
-    else:
-        added_active_resid_str = ''
-    # get atoms a certain distance away from the carbonyl carbon  
-    QM_shell= mol_universe.select_atoms("(around " + str(dist1) + " index " + str(atom_id) + ") or resname MG or ((around 2.5 resname " + intermediate + ") and resname WAT) "+added_QM_resid_str)
-    # get the residues those atoms belong to
-    QM_residues = set([atom.residue for atom in QM_shell])
-    # do the same for the active atoms (which should include the QM atoms) 
-    selection = "(around "+str(dist2)+" index "+str(atom_id)+") or (resname WAT and (around "+str(dist3)+" index "+str(atom_id)+")) or resname MG " + added_active_resid_str
-    active_atoms = mol_universe.select_atoms(selection)
-    active_residues = set([atom.residue for atom in active_atoms])
-    # get all the atoms that belong to the residues for each of these groups 
-    QM_atoms = mol_universe.select_atoms(" or ".join([f"resid {residue.resid}" for residue in QM_residues]))
-    QM_atoms_indexes = [curr_atom.index for curr_atom in QM_atoms]
-    active_atoms = mol_universe.select_atoms(" or ".join([f"resid {residue.resid}" for residue in active_residues]))
-    active_atoms_indexes = [curr_atom.index for curr_atom in active_atoms]
-    # find the fixed atoms 
-    fixed_atoms = mol_universe.select_atoms(f"around 2.5 index {' '.join(map(str, active_atoms_indexes))}")
-    fixed_atoms_indexes = [curr_atom.index for curr_atom in fixed_atoms]
+        water_str = ''
     
-    return QM_residues, active_residues, QM_atoms_indexes,active_atoms_indexes,fixed_atoms_indexes
+    added_selection_str = added_resid_str + ' ' + water_str
+
+    # get atoms a certain distance away from the atom with atom_id 
+    selection_shell = mol_universe.select_atoms(f"(around {distance} index {str(atom_id)}) {added_selection_str}")
+    
+    # get the residues those atoms belong to
+    selected_residues = set([atom.residue for atom in selection_shell])
+    
+    # get all the atoms that belong to the residues for each of these groups 
+    selected_atoms = mol_universe.select_atoms(" or ".join([f"resid {residue.resid}" for residue in selected_residues]))
+    selected_atoms_indexes = [curr_atom.index for curr_atom in selected_atoms]
+    
+    return selected_residues, selected_atoms_indexes
 
 def get_atoms_by_reslist(mol_universe:mda.Universe,residue_list:list):
 
@@ -803,8 +791,7 @@ def get_ini_indexes(ini_atoms):
     INI_important_indexes = {'C1':C1_index,'C2':C2_index,'C3':C3_index,'O1':O1_index,'CO2_0':CO2_oxygens[0],'CO2_1':CO2_oxygens[1]}
     return INI_important_indexes
 
-
-def get_ino_indexes(ini_atoms):
+def get_ino_indexes(ini_atoms,with_hydrogen=False):
     # ini_atoms is the universe of just the INI residue  
 
     # Identify the important atom indexes of the ThDP cofactor
@@ -851,8 +838,28 @@ def get_ino_indexes(ini_atoms):
         return None
     else:
         O1_index = potential_O1_indexes[0]
+
+    # if H on O1 is requested
+    if with_hydrogen == True:
+        ini_H_indexes = [i for i, x in enumerate(ini_atom_types) if x == 'H']
+        potential_H1_indexes = []
+        O1_coords = ini_atoms.atoms[O1_index].position
+        for i in ini_H_indexes:
+            curr_H_coords = ini_atoms.positions[i]
+            curr_dist = get_dist(O1_coords,curr_H_coords)
+            curr_err = abs(curr_dist-bond_dists['O-H'])
+            if curr_err < threshold:
+                potential_H1_indexes.append(i)
         
-    INO_important_indexes = {'C1':C1_index,'C2':C2_index,'O1':O1_index}
+        if len(potential_H1_indexes) != 1:
+            print('ERROR FINDING H ON O1 ATOM')
+            return None
+        else:
+            H1_index = potential_H1_indexes[0]
+        
+        INO_important_indexes = {'C1':C1_index,'C2':C2_index,'O1':O1_index,'H1':H1_index}
+    else: 
+        INO_important_indexes = {'C1':C1_index,'C2':C2_index,'O1':O1_index}
     return INO_important_indexes   
 
 def get_inp_indexes(inp_atoms):
@@ -884,85 +891,248 @@ def get_inp_indexes(inp_atoms):
     else:
         C2_index = potential_C2_indexes[0]
         C2_coords = inp_atoms.atoms[C2_index].position
-
-    # search for O1
-    #inp_O_indexes = [i for i, x in enumerate(inp_atom_types) if x == 'O']
-    #potential_O1_indexes = []
-    #for i in inp_O_indexes:
-    #    curr_O_coords = inp_atoms.positions[i]
-    #    curr_dist = get_dist(C2_coords,curr_O_coords)
-    #    curr_err = abs(curr_dist-bond_dists['C-O'])
-    #    if curr_err < threshold:
-    #        potential_O1_indexes.append(i)
-    #
-    #if len(potential_O1_indexes) != 1:
-    #    print(potential_O1_indexes)
-    #    print('ERROR FINDING O1 ATOM')
-    #    return None
-    #else:
-    #    O1_index = potential_O1_indexes[0]    
-    #INP_important_indexes = {'C1':C1_index,'C2':C2_index,'O1':O1_index}
     
     INP_important_indexes = {'C1':C1_index,'C2':C2_index}
 
     return INP_important_indexes   
 
-def write_MM_orca_script(active_atoms_str,total_MM_charge,output_path,file_name):
-    # Define the input and output file paths
-    input_file = "scripts/template_MM_script.inp"
-    # Open the input file and read its contents
-    with open(input_file, 'r') as file:
-        content = file.read()
-    
-    # Replace the {} placeholders with the variable values
-    content = content.replace("OptRegion_FixedAtoms {} end", "", 1)  # Third occurrence
-    
-    content = content.replace("{}", "{" + active_atoms_str + "}" , 1)  # First occurrence
-    # Add the custom line to the end
-    custom_line = "*pdbfile " + str(total_MM_charge) +" 1 qm_complex.pdb"    
-    content = content.replace("*pdbfile", custom_line , 1)  # First occurrence
-    content += '\n'
-    
-    # Write the modified content to the output file
-    output_file = output_path + file_name
-    # Check if the directory exists
-    if not os.path.exists(output_path):
-        print(f"Directory '{output_path}' does not exist. Creating it...")
-        os.makedirs(output_path)
-    with open(output_file, 'w') as file:
-        file.write(content)
-    
-    print(f"MM File processed and saved as {output_file}")
+def write_orca_mm_input(
+    output_path: str,
+    file_name: str,
+    first_line: str,
+    charge: int,
+    nprocs: int=64,
+    maxcore: int=1000,
+    multiplicity: int=1,
+    pdb_filename: str = "qm_complex.pdb",
+    orcaff_filename: str = "qm_complex.ORCAFF.prms",
+):
+    """
+    Generate an ORCA QMMM input file.
 
-def write_QMMM_orca_script(QM_atoms_str,active_atoms_str,total_QM_charge,output_path,file_name,fixed_atoms_str=None,pdb_file_name='mm_opt.pdb'):
-    # Define the input and output file paths
-    input_file = "scripts/template_QMMM_script.inp"    
-    # Open the input file and read its contents
-    with open(input_file, 'r') as file:
-        content = file.read()
+    Parameters:
+    - output_path (str): Path to write the ORCA input file.
+    - qm_atoms (list): List of integers for QM atom indices (1-based).
+    - charge (int): Total system charge.
+    - multiplicity (int): Spin multiplicity.
+    - nprocs (int): Number of processor cores to use.
+    - maxcore (int): Memory per core in MB.
+    - pdb_filename (str): Name of the PDB file.
+    - orcaff_filename (str): Name of the ORCAFF parameter file.
+    """
+    os.makedirs(output_path, exist_ok=True)
+
+    content = f"""{first_line}
+% PAL NPROCS {nprocs} end
+% Maxcore {maxcore}
+% MM
+    Rigid_MM_water true
+    ORCAFFFilename "{orcaff_filename}"
+end
+* pdbfile {charge} {multiplicity} {pdb_filename}
+"""
+
+    full_path = os.path.join(output_path, file_name)
+    with open(full_path, "w") as f:
+        f.write(content)
+
+    print(f"ORCA input written to {full_path}")
+    return None
+
+def write_orca_qmmm_input(
+    output_path: str,
+    file_name: str,
+    first_line: str,
+    qm_atoms: Union[List[int], str],
+    active_atoms: Union[List[int], str],
+    charge: int,
+    nprocs: int = 64,
+    maxcore: int = 1000,
+    multiplicity: int=1,
+    pdb_filename: str = "qm_complex.pdb",
+    orcaff_filename: str = "qm_complex.ORCAFF.prms",
+    fixed_atoms = None,
+    solvent_epsilon = None,
+    custom_geom_inputs = None
+):
+    """
+    Generate an ORCA QMMM input file.
+
+    Parameters:
+    - output_path (str): Path to write the ORCA input file.
+    - qm_atoms (list): List of integers for QM atom indices (1-based).
+    - active_atoms (list): List of integers for Active atom indices (1-based).
+    - charge (int): Total system charge.
+    - multiplicity (int): Spin multiplicity.
+    - nprocs (int): Number of processor cores to use.
+    - maxcore (int): Memory per core in MB.
+    - pdb_filename (str): Name of the PDB file.
+    - orcaff_filename (str): Name of the ORCAFF parameter file.
+    """
+    os.makedirs(output_path, exist_ok=True)
+    if isinstance(qm_atoms, list):
+        qm_atoms = simplify_integer_list(qm_atoms)
+    if isinstance(active_atoms, list):
+        active_atoms = simplify_integer_list(active_atoms)
+
+    content = f"""{first_line}
+% PAL NPROCS {nprocs} end
+% Maxcore {maxcore}
+% QMMM
+    QMAtoms {{{qm_atoms}}} end
+    ActiveAtoms {{{active_atoms}}} end
+"""
+    if fixed_atoms is not None:
+        if isinstance(fixed_atoms,list):
+            fixed_atoms = simplify_integer_list(fixed_atoms)
+        content += f"    OptRegion_FixedAtoms {{{fixed_atoms}}} end\n"
+    content += f"""\tRigid_MM_water true
+    ORCAFFFilename "{orcaff_filename}"
+    PrintFullTrj False
+end
+"""
+    if custom_geom_inputs is not None:
+        content += f"%Geom\n{custom_geom_inputs}\nend\n"
+    if solvent_epsilon is not None:
+        content += f"% CPCM \n\tepsilon = {solvent_epsilon} \nend\n"
+    content += f"""* pdbfile {charge} {multiplicity} {pdb_filename}
+"""
+    full_path = os.path.join(output_path, file_name)
+    with open(full_path, "w") as f:
+        f.write(content)
+
+    print(f"ORCA input written to {full_path}")
+    return None
+
+def write_orca_xyz_input(
+    output_path: str,
+    file_name: str,
+    first_line: str,
+    charge: int,
+    nprocs: int,
+    maxcore: int,
+    multiplicity: int=1,
+    xyz_filename: str = "initial.xyz",
+    constrained_atoms = None,
+    add_geom_commands = None,
+    solvent_epsilon = None,
+):
+    """
+    Generate an ORCA QMMM input file.
+
+    Parameters:
+    - output_path (str): Path to write the ORCA input file.
+    - qm_atoms (list): List of integers for QM atom indices (1-based).
+    - active_atoms (list): List of integers for Active atom indices (1-based).
+    - charge (int): Total system charge.
+    - multiplicity (int): Spin multiplicity.
+    - nprocs (int): Number of processor cores to use.
+    - maxcore (int): Memory per core in MB.
+    - pdb_filename (str): Name of the PDB file.
+    - orcaff_filename (str): Name of the ORCAFF parameter file.
+    """
+    os.makedirs(output_path, exist_ok=True)
+
+    content = f"""{first_line}
+% PAL NPROCS {nprocs} end
+% Maxcore {maxcore}"""
+    if constrained_atoms is not None or add_geom_commands is not None:
+        content += "\n%Geom"
+        if constrained_atoms is not None:
+            constrained_list = [f"{{C {i} C}}" for i in constrained_atoms]
+            content += f"\n\tConstraints\n\t\t" + "\n\t\t".join(constrained_list) + "\n\tend"
+        if add_geom_commands is not None:
+            content += f"\n\t{add_geom_commands}"
+        content += "\nEND"
+    if solvent_epsilon is not None:
+        content += f"\n% CPCM \n\tepsilon = {solvent_epsilon} \nend"
     
-    # Replace the {} placeholders with the variable values
-    content = content.replace("{}", "{" + QM_atoms_str + "}" , 1)  # First occurrence
-    content = content.replace("{}", "{" + active_atoms_str + "}", 1)  # Second occurrence
-    if fixed_atoms_str is not None:
-        content = content.replace("{}", "{" + fixed_atoms_str + "}", 1)  # Third occurrence
-    else:
-        content = content.replace("OptRegion_FixedAtoms {} end", "", 1)  # Third occurrence
-        
-    # Add the custom line to the end
-    custom_line = "*pdbfile " + str(total_QM_charge) +" 1 "+pdb_file_name+"\n"
-    content += custom_line
+    content += f"""\n* xyzfile {charge} {multiplicity} {xyz_filename}\n"""
+    full_path = os.path.join(output_path, file_name)
+    with open(full_path, "w") as f:
+        f.write(content)
+
+    print(f"ORCA input written to {full_path}")
+    return None
+
+def write_sbatch_script(
+    output_path: str,
+    inp_files: list, # ["opt.inp","sp.inp"]
+    filename="submit_job.sh",
+    system="Quest",
+    partition="normal",
+    account="p30041",
+    nodes=1,
+    ntasks=64,
+    mem_per_cpu="0",
+    time="48:00:00",
+    job_name="orca_job",
+    output="orca_job.txt",
+    orca_path="/software/2025/orca/6.1.0/orca_6_1_0_linux_x86-64_shared_openmpi416_avx2/orca",
+    scratch_path="SCRATCH=/scratch/gbf4422/$SLURM_JOB_ID",
+    modules_to_load="source ~/.bashrc \nulimit -s unlimited \nmodule load orca/6.1.0",
+    additional_commands = None
+):
+    if system == 'Expanse':
+        partition = "shared"
+        account = "TG-CTS120055"
+        orca_path = "/expanse/lustre/projects/nwu118/gbonnanzio/packages/orca_6_1_0/orca_6_1_0/orca"
+        scratch_path = "SCRATCH=/expanse/lustre/scratch/gbonnanzio/temp_project/$SLURM_JOB_ID"
+        modules_to_load = "module load cpu/0.17.3b \nmodule load gcc/10.2.0 \nmodule load openmpi/4.1.1 \nconda activate ambertools-env\n"
     
-    # Write the modified content to the output file
-    output_file = output_path + file_name
-    # Check if the directory exists
-    if not os.path.exists(output_path):
-        print(f"Directory '{output_path}' does not exist. Creating it...")
-        os.makedirs(output_path)
-    with open(output_file, 'w') as file:
-        file.write(content)
-    print(f"Complex QM/MM File processed and saved as {output_file}")
-    
+    sbatch_lines = [
+        "#!/bin/bash",
+        f"#SBATCH --partition={partition}",
+        f"#SBATCH --account={account}",
+        f"#SBATCH --nodes={nodes}",
+        f"#SBATCH --ntasks={ntasks}",
+        f"#SBATCH --mem-per-cpu={mem_per_cpu}",
+        f"#SBATCH --time={time}",
+        f"#SBATCH --job-name={job_name}",
+        f"#SBATCH --output={output}",
+        "",
+        "# load modules",
+        f"{modules_to_load}",
+        "",
+        "# create scratch directory for tmp files and copy necessary files to it",
+        f"{scratch_path}",
+        "echo $SCRATCH",
+        "mkdir -p $SCRATCH",
+        "",
+        "cp $SLURM_SUBMIT_DIR/*.inp $SCRATCH/",
+        "cp $SLURM_SUBMIT_DIR/*.pdb $SCRATCH/",
+        "cp $SLURM_SUBMIT_DIR/*.prms $SCRATCH/",
+        "cp $SLURM_SUBMIT_DIR/*.xyz $SCRATCH/",
+        "cp $SLURM_SUBMIT_DIR/*.gbw $SCRATCH/",
+        "cp $SLURM_SUBMIT_DIR/*.hess $SCRATCH/",
+        "",
+        "cd $SCRATCH",
+        "",
+        "# run the ORCA job",
+    ]
+
+    for inp in inp_files:
+        out_file = inp.replace(".inp", ".out")
+        sbatch_lines.append(f"{orca_path} {inp} > $SLURM_SUBMIT_DIR/{out_file}")
+
+    sbatch_lines += [
+        "",
+        "# copy what you want back to the submit directory",
+        "cp $SCRATCH/*.inp $SLURM_SUBMIT_DIR/",
+        "cp $SCRATCH/*.pdb $SLURM_SUBMIT_DIR/",
+        "cp $SCRATCH/*.xyz $SLURM_SUBMIT_DIR/",
+        "cp $SCRATCH/*.gbw $SLURM_SUBMIT_DIR/",
+        "cp $SCRATCH/*.hess $SLURM_SUBMIT_DIR/\n",
+    ]
+
+    if additional_commands != None:
+        sbatch_lines += additional_commands
+
+    with open(output_path + filename, "w") as f:
+        f.write("\n".join(sbatch_lines))
+    print(f"SBATCH script written to '{output_path}{filename}'")
+    return None
+
 def write_resids_to_csv(output_path,file_name,QM_residue_list,active_residue_list):
     
     output_file = output_path + file_name
@@ -995,10 +1165,10 @@ def read_resids_from_csv(file_path):
     active_resids = [int(i) for i in active_resids]
     return QM_resids, active_resids
 
-def extract_QM_input_info(filename):
+def extract_QM_input_info(filename,return_fixed=False):
     with open(filename, 'r') as file:
         lines = file.readlines()
-        
+    fixed_atoms = None  
     for line in lines:
         if 'QMAtoms' in line:
             QM_atoms = re.search(r'\{(.*?)\}', line).group(1)
@@ -1008,12 +1178,11 @@ def extract_QM_input_info(filename):
             fixed_atoms = re.search(r'\{(.*?)\}', line).group(1)    
         if 'pdbfile' in line:
             charge = re.search(r'(-?\d+)', line).group(1)    
-    try:
-        test = fixed_atoms is not None
-    except:
-        fixed_atoms = None
-        
-    return QM_atoms, Active_atoms, fixed_atoms, charge
+    
+    if fixed_atoms is not None and return_fixed == True:
+        return QM_atoms, Active_atoms, fixed_atoms, charge
+    else:
+        return QM_atoms, Active_atoms, charge
             
 
 def extract_fixed_atoms(filename):

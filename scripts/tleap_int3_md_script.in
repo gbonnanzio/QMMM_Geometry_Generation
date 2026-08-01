@@ -1,0 +1,21 @@
+source leaprc.protein.ff14SB
+source leaprc.gaff2
+source leaprc.water.tip3p
+loadamberparams	frcmod.ionsjc_tip3p
+loadamberparams frcmod.ions234lm_1264_tip3p
+
+loadamberparams INP.frcmod
+INP = loadMol2 INP.mol2
+
+receptor = loadPDB receptor_amber.pdb
+
+complex = combine {receptor INP}
+
+solvatebox complex TIP3PBOX 12.0 iso
+addIonsRand complex  Na+ 0
+addIonsRand complex Na+ 165 Cl- 165
+
+saveamberparm complex complex_solvated.prmtop complex_solvated.inpcrd
+savepdb complex complex_solvated.pdb
+
+quit

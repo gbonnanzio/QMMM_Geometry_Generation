@@ -1,0 +1,33 @@
+Explicit solvent molecular dynamics
+&cntrl
+  imin = 0, ! MD run
+  nstlim = 100000, ! timesteps
+  dt = 0.001, ! timestep size (0.001 ps = 1 fs)
+  irest = 0, ! 0 = start as new sim. 1 = restart simulation from previously saved restart files
+  ntx = 1, ! 1 = Only coords are read into the run
+  ig = -1, ! -1 = random seed based on date and time
+  tempi = 100.0, ! Initial temperature
+  temp0 = 298.0, ! Reference temperature 
+  ntc = 2, ! bonds involving hydrogens are constrained
+  ntf = 2, ! bonds involving H are omitted from the force evaluation
+  tol = 0.00001, ! error tolerance in angstroms
+  ntwx = 10000, ! coords are written every 5000 steps
+  ntwe = 0, ! No mden files are written
+  ntwr = 10000, ! restart file is written every 1000 steps
+  ntpr = 10000, ! mdout and mdinfo files are written every 1000 steps
+  cut = 10.0, ! non-bonded cutoff in Angstroms
+  iwrap = 0, ! no wrapping is performed
+  ntt = 3,  ! 3 = Langevin thermostat for temeprature control (not recommended)
+  gamma_ln = 1., ! collision frequency is set to 1 ps^-1 
+  ntb = 1, ! PBC, 1 = constant volume
+  ntp = 0, ! 0 = no pressure scaling 
+  nscm = 0, ! no removal of center of mass motion
+  ntr = 1, ! Atoms are restrained
+  restraintmask = ":1-1117", ! atoms to be restrained
+  restraint_wt = 5.0, ! restraint in kcal/(mol*A^2)
+  nmropt = 1, ! format of coords and velocities is NetCDF
+  ioutfm = 1, ntxo=2, ! format of restart files are NetCDF
+ /
+&wt TYPE="TEMP0", istep1=0, istep2=100000, value1=100., value2=298., /
+&wt TYPE="END", /
+

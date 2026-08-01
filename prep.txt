@@ -1,0 +1,15 @@
+Using /projects/p30041/gbf4422/5EJ5/final_workflow/DMC/4/int1/opt_PB/opt.pdb for Int1
+17303
+File 'receptor.pdb' has been written in '/projects/p30041/gbf4422/5EJ5/final_workflow/DMC/4/int1H/prep/'.
+Edited /projects/p30041/gbf4422/5EJ5/final_workflow/DMC/4/int1H/prep/receptor.pdb for Amber
+C2 [82.213 76.004 69.523]
+O1 [81.57  75.216 68.652]
+File 'ING.pdb' has been written in '/projects/p30041/gbf4422/5EJ5/final_workflow/DMC/4/int1H/prep/'.
+tleap was successful
+Charge of entire system: -19
+ORCA input written to /projects/p30041/gbf4422/5EJ5/final_workflow/DMC/4/int1H/opt_PB/mm_opt.inp
+ORCA input written to /projects/p30041/gbf4422/5EJ5/final_workflow/DMC/4/int1H/opt_PB/opt.inp
+ORCA input written to /projects/p30041/gbf4422/5EJ5/final_workflow/DMC/4/int1H/opt_PB/partial_freq.inp
+ORCA input written to /projects/p30041/gbf4422/5EJ5/final_workflow/DMC/4/int1H/opt_PB/sp.inp
+ORCA input written to /projects/p30041/gbf4422/5EJ5/final_workflow/DMC/4/int1H/opt_PB/sp_solv.inp
+SBATCH script written to '/projects/p30041/gbf4422/5EJ5/final_workflow/DMC/4/int1H/opt_PB/submit_job.sh'

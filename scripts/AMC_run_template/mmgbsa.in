@@ -1,0 +1,8 @@
+Input file for running PB and GB
+&general
+  debug_printlevel=0, verbose=1, strip_mask= :WAT:Na+:Cl-,
+/
+&gb
+  saltcon=0.1
+/
+

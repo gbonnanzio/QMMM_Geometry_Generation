@@ -1,0 +1,25 @@
+density
+ &cntrl
+  imin = 0, ! MD run
+  irest = 1, ! 0 = start as new sim. 1 = restart simulation from previously saved restart files
+  ntx = 5, ! 1 = Only coords are read into the run
+  nstlim = 500000, ! timesteps
+  dt = 0.001, ! timestep size (0.001 ps = 1 fs)
+  ntc = 2, ! bonds involving hydrogens are constrained
+  ntf = 2, ! bonds involving H are omitted from the force evaluation
+  cut = 10.0, ! non-bonded cutoff in Angstroms
+  ntb=2,  ! PBC, 1 = constant volume, 2 = constant pressure
+  ntp=1, ! 1 = MD with isotropic position scaling
+  taup=1.0, ! Pressure relaxation time (ps)
+  ntpr = 10000, ! mdout and mdinfo files are written every 1000 steps
+  ntwr = 10000, ! restart file is written every 1000 steps
+  ntwx = 10000, ! coords are written every 10000 steps
+  ntt=3, ! 3 = Langevin thermostat for temeprature control (not recommended)
+  gamma_ln=2.0, ! collision frequency is set to 2 ps 
+  temp0 = 298.0, ! Reference temperature 
+  ig = -1, ! -1 = random seed based on date and time
+  ntr = 1, ! Atoms are restrained
+  restraintmask=':1-1117',
+  restraint_wt=5.0,
+ /
+ 
