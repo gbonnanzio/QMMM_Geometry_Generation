@@ -1,0 +1,33 @@
+source leaprc.protein.ff19SB
+source leaprc.gaff2
+source leaprc.water.tip3p
+loadamberparams	frcmod.ionsjc_tip3p
+loadamberparams frcmod.ions234lm_1264_tip3p
+
+loadamberparams TPP.frcmod
+TPP = loadMol2 TPP.mol2
+saveamberparm TPP TPP.prmtop TPP.inpcrd
+
+receptor = loadPDB protein_amber.pdb
+saveamberparm receptor receptor.prmtop receptor.inpcrd
+
+complex_dry = combine {receptor TPP}
+
+saveamberparm complex_dry complex_dry.prmtop complex_dry.inpcrd
+savepdb complex_dry complex_dry.pdb
+
+water = loadPDB water_amber.pdb
+qm_receptor = combine {complex_dry water}
+
+saveamberparm qm_receptor qm_receptor.prmtop qm_receptor.inpcrd
+savepdb qm_receptor qm_receptor.pdb
+
+solvatebox qm_receptor TIP3PBOX 10.0 iso
+addIonsRand qm_receptor  Na+ 0
+addIonsRand qm_receptor  Cl- 0
+addIonsRand qm_receptor Na+ 152 Cl- 152
+
+saveamberparm qm_receptor complex_solvated.prmtop complex_solvated.inpcrd
+savepdb qm_receptor complex_solvated.pdb
+
+quit

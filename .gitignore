@@ -2,3 +2,15 @@
 2AG0
 docking
 temp_structures
+*.pdb
+*.xyz
+*.prmtop
+*.inpcrd
+*.prms
+*.txt
+*sslink
+*.frcmod
+*.mol2
+*.log
+*.pdbqt
+*.mdcrd

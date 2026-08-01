@@ -1,0 +1,13 @@
+! QMMM XTB OPT NUMFREQ
+% PAL NPROCS 32 END 
+% Maxcore 3000 
+% QMMM 
+    QMAtoms {} end 
+    ActiveAtoms {} end 
+    ExtendActiveRegion cov_bonds
+    ORCAFFFilename "qm_complex.ORCAFF.prms" 
+END
+% Geom
+    Calc_Hess true
+    Maxiter 1000 
+END
