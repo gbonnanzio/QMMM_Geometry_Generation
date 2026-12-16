@@ -1,0 +1,4 @@
+*.bak_*
+__pycache__/
+slurm_outputs/
+*.log
