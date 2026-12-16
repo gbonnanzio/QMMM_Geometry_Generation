@@ -25,12 +25,11 @@ Stage order and I/O (H = HEAD_DIR, s = substrate):
     05d int1H opt int1/int1.final.pdb      -> {H}/{s}/int1H/int1H.final.pdb
        (protonate Int1's O1 alkoxide -> residue ING, +1 charge)
     06 ts2 scan       int1/int1.final.pdb        -> {H}/{s}/04_ts2/alkoxide/01_fwd_scan/scan.final.pdb
-    06b ts2 ext. scan 04_ts2/alkoxide/01_fwd_scan/scan.final.pdb -> {H}/{s}/04_ts2/alkoxide/02_extended_fwd_scan/extended_scan.final.pdb
-    06c ts2 endpt     04_ts2/alkoxide/02_extended_fwd_scan/*     -> {H}/{s}/04_ts2/alkoxide/03_end_point_opt/decarboxylation.final.pdb
-    06e ts2 reverse   04_ts2/alkoxide/03_end_point_opt/*     -> {H}/{s}/04_ts2/alkoxide/04_rvrs_scan/reverse_scan.final.pdb
-    06f ts2 min       04_ts2/alkoxide/04_rvrs_scan/*      -> {H}/{s}/04_ts2/alkoxide/05_opt_from_rvrs_scan/int1.final.pdb
+    06c ts2 endpt     04_ts2/alkoxide/01_fwd_scan/*     -> {H}/{s}/04_ts2/alkoxide/02_end_point_opt/decarboxylation.final.pdb
+    06e ts2 reverse   04_ts2/alkoxide/02_end_point_opt/*     -> {H}/{s}/04_ts2/alkoxide/03_rvrs_scan/reverse_scan.final.pdb
+    06f ts2 min       04_ts2/alkoxide/03_rvrs_scan/*      -> {H}/{s}/04_ts2/alkoxide/04_opt_from_rvrs_scan/int1.final.pdb
        (lowest reverse-scan point with C2-C3 < REVERSE2_MIN_MAX_DIST, free opt)
-    06g/h/i           06/06b/06c again from 04_ts2/alkoxide/05_opt_from_rvrs_scan -> 04_ts2/alkoxide/{06_secondary_fwd_scan,07_secondary_extended_fwd_scan,08_secondary_end_point_opt}
+    06g/i             06/06c again from 04_ts2/alkoxide/04_opt_from_rvrs_scan -> 04_ts2/alkoxide/{05_secondary_fwd_scan,06_secondary_end_point_opt}
     06d ts2H scan     int1H/int1H.final.pdb      -> {H}/{s}/ts2H/scan/scan.final.pdb
        (decarboxylation scan from the protonated Int1)
     07 int2 opt   ts2/scan/scan.final.pdb  -> {H}/{s}/int2/int2.final.pdb
@@ -126,7 +125,6 @@ TS1_CC_END = 1.53   # Angstroms, C–C bond fully formed
 TS1_SCAN_O1_HN4A = False # optional second coordinate on the ts1 scan
 TS1_O1_HN4A_END = 1.7   # Angstroms, target O1...HN4A distance at scan end
 TS2_CC_END = 3.5    # Angstroms, C–C bond broken / CO2 released
-TS2_EXTENDED_CC_END = 4.5  # Angstroms, 06b continues the CO2 separation past TS2_CC_END
 TS2_REVERSE_END = None  # Angstroms, 06e reverse scan end C2-C3 distance; None = int1's own C2-C3
 REVERSE2_MIN_MAX_DIST = 2.0  # Angstroms; 06f start = lowest-energy ts2 reverse-scan point with C2-C3 below this
 SCAN_STEP = 0.1    # Angstroms per relaxed-scan step (finer = stays in-basin)
@@ -1158,65 +1156,7 @@ def prep_ts2_scan(substrate, input_dir=None, output_dir=None):
 
 
 # ---------------------------------------------------------------------------
-# STAGE 06b — ts2 extended scan: continue the C2-C3 distance coordinate from
-# wherever the ts2 scan (06) left off out to TS2_EXTENDED_CC_END, with no
-# angle constraint, so the leaving CO2 gets more room to separate and relax
-# its own geometry before the free opt in 06c.
-# ---------------------------------------------------------------------------
-def prep_ts2_extended_scan(substrate, int1_dir=None, scan_dir=None, output_dir=None):
-    import shutil
-    intermediate = "INI"
-    working_dir = f"{HEAD_DIR}{substrate}/"
-    int1_dir = int1_dir or _select_int1(working_dir)
-    scan_dir = scan_dir or f"{working_dir}04_ts2/alkoxide/01_fwd_scan/"
-    output_dir = output_dir or f"{working_dir}04_ts2/alkoxide/02_extended_fwd_scan/"
-    os.makedirs(output_dir, exist_ok=True)
-
-    scan_final_pdb = f"{scan_dir}scan.final.pdb"
-    if not os.path.exists(scan_final_pdb):
-        raise FileNotFoundError(f"{scan_final_pdb} not found — run the ts2 scan (06) first")
-
-    # get_ini_indexes' C2-C3 lookup only covers up to ~1.89 Ang ("long C-C"
-    # threshold, see utils.py) — no good on a geometry where that bond is
-    # already ~TS2_CC_END. Resolve the indices from int1.final.pdb instead
-    # (bond still intact there, same lookup 06 itself uses), then apply them
-    # to scan.final.pdb's positions — scans never reorder atoms, so the
-    # indices carry over directly (same pattern prep_ts1_reverse_scan uses).
-    int1_final_pdb = f"{int1_dir}int1.final.pdb"
-    if not os.path.exists(int1_final_pdb):
-        raise FileNotFoundError(f"{int1_final_pdb} not found — run the Int1 opt (05) first")
-    int1_u = mda.Universe(int1_final_pdb)
-    ini_resnum = int1_u.select_atoms("resname " + intermediate).residues[0].resnum
-    ini_u = int1_u.select_atoms(f"resnum {ini_resnum}")
-    ini_indexes = get_ini_indexes(ini_u)
-    c2_index = ini_u[ini_indexes["C2"]].index          # ketone carbon
-    c3_index = ini_u[ini_indexes["C3"]].index          # leaving-CO2 carbon
-
-    scan_u = mda.Universe(scan_final_pdb)
-    c2_position = scan_u.atoms[c2_index].position
-    c3_position = scan_u.atoms[c3_index].position
-    c_c_distance = round(np.linalg.norm(c2_position - c3_position), 3)
-    num_steps = int(abs(c_c_distance - TS2_EXTENDED_CC_END) / SCAN_STEP) + 1
-
-    # the ts2 scan's output keeps int1's atom ordering, so int1's frozen
-    # atoms / charge / mult still apply
-    opt_params = read_uma_opt_params(int1_dir)
-    _write_active_region(scan_u, opt_params["frozen_atoms"], output_dir, "ts2_extended")
-    input_file = "scan.final.pdb"
-    shutil.copy(scan_final_pdb, os.path.join(output_dir, input_file))
-
-    return _do_scan(output_dir=output_dir, atom1=c2_index, atom2=c3_index,
-                    r_start=c_c_distance, r_end=TS2_EXTENDED_CC_END,
-                    n_points=num_steps,
-                    frozen_atoms=opt_params["frozen_atoms"],
-                    charge=opt_params["charge"], mult=opt_params["mult"],
-                    input_structure=input_file,
-                    output_structure="extended_scan.final.pdb",
-                    job_name=f"ts2ext-{substrate}", label="ts2_extended")
-
-
-# ---------------------------------------------------------------------------
-# STAGE 06c — ts2 extended-scan endpoint stationary opt: drop the scan's
+# STAGE 06c — ts2 scan endpoint stationary opt: drop the scan's
 # distance constraint and let the decarboxylation product relax freely (used
 # as the NEB product endpoint in stage 10 when present, in place of the raw
 # scan frame)
@@ -1225,19 +1165,19 @@ def prep_ts2_endpoint_opt(substrate, int1_dir=None, scan_dir=None, output_dir=No
     import shutil
     working_dir = f"{HEAD_DIR}{substrate}/"
     int1_dir = int1_dir or _select_int1(working_dir)
-    scan_dir = scan_dir or f"{working_dir}04_ts2/alkoxide/02_extended_fwd_scan/"
-    output_dir = output_dir or f"{working_dir}04_ts2/alkoxide/03_end_point_opt/"
+    scan_dir = scan_dir or f"{working_dir}04_ts2/alkoxide/01_fwd_scan/"
+    output_dir = output_dir or f"{working_dir}04_ts2/alkoxide/02_end_point_opt/"
     os.makedirs(output_dir, exist_ok=True)
 
-    scan_final_pdb = f"{scan_dir}extended_scan.final.pdb"
+    scan_final_pdb = f"{scan_dir}scan.final.pdb"
     if not os.path.exists(scan_final_pdb):
         raise FileNotFoundError(
-            f"{scan_final_pdb} not found — run the ts2 extended scan (06b) first")
+            f"{scan_final_pdb} not found — run the ts2 scan (06) first")
 
     # the scan endpoint keeps int1's atom ordering (06 copied int1.final.pdb in
-    # as its own scan template, and 06b's scan chains off that), so int1's
+    # as its own scan template, and the endpoint opt chains off that), so int1's
     # frozen CAs / charge / mult still apply
-    input_file = "extended_scan.final.pdb"
+    input_file = "scan.final.pdb"
     shutil.copy(scan_final_pdb, os.path.join(output_dir, input_file))
     opt_params = read_uma_opt_params(int1_dir)
     _write_active_region(mda.Universe(scan_final_pdb), opt_params["frozen_atoms"],
@@ -1525,30 +1465,25 @@ def prep_neb_ts2(substrate):
     choice_log = f"{output_dir}endpoint_choice.txt"
 
     # reactant = lowest-energy int1: the step-1 candidates (03_int1/01_initial_opt, 03_int1/02_opt_from_secondary_fwd_scan) and the ts2
-    # reverse-scan minimum (06f, 04_ts2/alkoxide/05_opt_from_rvrs_scan)
+    # reverse-scan minimum (06f, 04_ts2/alkoxide/04_opt_from_rvrs_scan)
     _, int1_dir, int1_final_pdb = _pick_lowest(
         [("01_initial_opt", f"{working_dir}03_int1/01_initial_opt/", f"{working_dir}03_int1/01_initial_opt/int1.final.pdb"),
          ("02_opt_from_secondary_fwd_scan", f"{working_dir}03_int1/02_opt_from_secondary_fwd_scan/", f"{working_dir}03_int1/02_opt_from_secondary_fwd_scan/int1.final.pdb"),
-         ("05_opt_from_rvrs_scan", f"{working_dir}04_ts2/alkoxide/05_opt_from_rvrs_scan/",
-          f"{working_dir}04_ts2/alkoxide/05_opt_from_rvrs_scan/int1.final.pdb")],
+         ("04_opt_from_rvrs_scan", f"{working_dir}04_ts2/alkoxide/04_opt_from_rvrs_scan/",
+          f"{working_dir}04_ts2/alkoxide/04_opt_from_rvrs_scan/int1.final.pdb")],
         "ts2 reactant", choice_log)
     # NEB product endpoint, most- to least-preferred:
-    #   06c: re-optimized decarboxylation endpoint (04_ts2/alkoxide/03_end_point_opt)
-    #   06b: raw extended-scan frame, angle-free, CO2 pulled out to
-    #        TS2_EXTENDED_CC_END (04_ts2/alkoxide/02_extended_fwd_scan)
+    #   06c: re-optimized decarboxylation endpoint (04_ts2/alkoxide/02_end_point_opt)
     #   06:  raw ts2 scan endpoint (04_ts2/alkoxide/01_fwd_scan), angle-constrained at TS2_CC_END
-    endpoint_pdb = f"{working_dir}04_ts2/alkoxide/03_end_point_opt/decarboxylation.final.pdb"
-    extended_scan_pdb = f"{working_dir}04_ts2/alkoxide/02_extended_fwd_scan/extended_scan.final.pdb"
+    endpoint_pdb = f"{working_dir}04_ts2/alkoxide/02_end_point_opt/decarboxylation.final.pdb"
     raw_scan_pdb = f"{working_dir}04_ts2/alkoxide/01_fwd_scan/scan.final.pdb"
-    endpoint2_pdb = f"{working_dir}04_ts2/alkoxide/08_secondary_end_point_opt/decarboxylation.final.pdb"
+    endpoint2_pdb = f"{working_dir}04_ts2/alkoxide/06_secondary_end_point_opt/decarboxylation.final.pdb"
     if os.path.exists(endpoint_pdb) or os.path.exists(endpoint2_pdb):
         # lowest-energy decarboxylation product: first path (06c) vs second forward scan (06i)
         _, _, product_final_pdb = _pick_lowest(
-            [("03_end_point_opt", f"{working_dir}04_ts2/alkoxide/03_end_point_opt/", endpoint_pdb),
-             ("08_secondary_end_point_opt", f"{working_dir}04_ts2/alkoxide/08_secondary_end_point_opt/", endpoint2_pdb)],
+            [("02_end_point_opt", f"{working_dir}04_ts2/alkoxide/02_end_point_opt/", endpoint_pdb),
+             ("06_secondary_end_point_opt", f"{working_dir}04_ts2/alkoxide/06_secondary_end_point_opt/", endpoint2_pdb)],
             "ts2 product", choice_log)
-    elif os.path.exists(extended_scan_pdb):
-        product_final_pdb = extended_scan_pdb
     else:
         product_final_pdb = raw_scan_pdb
     for path in (int1_final_pdb, product_final_pdb):
@@ -1616,8 +1551,8 @@ def prep_ts2_reverse_scan(substrate):
     import shutil
     working_dir = f"{HEAD_DIR}{substrate}/"
     int1_dir = _select_int1(working_dir)
-    product_pdb = f"{working_dir}04_ts2/alkoxide/03_end_point_opt/decarboxylation.final.pdb"
-    output_dir = f"{working_dir}04_ts2/alkoxide/04_rvrs_scan/"
+    product_pdb = f"{working_dir}04_ts2/alkoxide/02_end_point_opt/decarboxylation.final.pdb"
+    output_dir = f"{working_dir}04_ts2/alkoxide/03_rvrs_scan/"
     os.makedirs(output_dir, exist_ok=True)
     if not os.path.exists(product_pdb):
         raise FileNotFoundError(f"{product_pdb} not found — run the ts2 endpoint opt (06c) first")
@@ -1655,14 +1590,14 @@ def prep_ts2_reverse_scan(substrate):
 # ---------------------------------------------------------------------------
 # STAGE 06f — int1-side minimum from the ts2 reverse scan: the lowest-energy point
 # with C2-C3 below REVERSE2_MIN_MAX_DIST, free-optimized (a reactant candidate for
-# the ts2 NEB and the start of the second ts2 forward scan). 04_ts2/alkoxide/05_opt_from_rvrs_scan/
+# the ts2 NEB and the start of the second ts2 forward scan). 04_ts2/alkoxide/04_opt_from_rvrs_scan/
 # ---------------------------------------------------------------------------
 def prep_ts2_reverse_min(substrate):
     import shutil
     working_dir = f"{HEAD_DIR}{substrate}/"
     int1_dir = _select_int1(working_dir)
-    scan_dir = f"{working_dir}04_ts2/alkoxide/04_rvrs_scan/"
-    output_dir = f"{working_dir}04_ts2/alkoxide/05_opt_from_rvrs_scan/"
+    scan_dir = f"{working_dir}04_ts2/alkoxide/03_rvrs_scan/"
+    output_dir = f"{working_dir}04_ts2/alkoxide/04_opt_from_rvrs_scan/"
     os.makedirs(output_dir, exist_ok=True)
 
     if BACKEND["scan"] != "ase":
@@ -1697,26 +1632,19 @@ def prep_ts2_reverse_min(substrate):
 
 
 # ---------------------------------------------------------------------------
-# STAGE 06g / 06h / 06i — the 06 / 06b / 06c recipe again from the 06f minimum
+# STAGE 06g / 06i — the 06 / 06c recipe again from the 06f minimum
 # ---------------------------------------------------------------------------
 def prep_ts2_scan2(substrate):
     w = f"{HEAD_DIR}{substrate}/"
-    return prep_ts2_scan(substrate, input_dir=f"{w}04_ts2/alkoxide/05_opt_from_rvrs_scan/",
-                         output_dir=f"{w}04_ts2/alkoxide/06_secondary_fwd_scan/")
-
-
-def prep_ts2_extended_scan2(substrate):
-    w = f"{HEAD_DIR}{substrate}/"
-    return prep_ts2_extended_scan(substrate, int1_dir=f"{w}04_ts2/alkoxide/05_opt_from_rvrs_scan/",
-                                  scan_dir=f"{w}04_ts2/alkoxide/06_secondary_fwd_scan/",
-                                  output_dir=f"{w}04_ts2/alkoxide/07_secondary_extended_fwd_scan/")
+    return prep_ts2_scan(substrate, input_dir=f"{w}04_ts2/alkoxide/04_opt_from_rvrs_scan/",
+                         output_dir=f"{w}04_ts2/alkoxide/05_secondary_fwd_scan/")
 
 
 def prep_ts2_endpoint_opt2(substrate):
     w = f"{HEAD_DIR}{substrate}/"
-    return prep_ts2_endpoint_opt(substrate, int1_dir=f"{w}04_ts2/alkoxide/05_opt_from_rvrs_scan/",
-                                 scan_dir=f"{w}04_ts2/alkoxide/07_secondary_extended_fwd_scan/",
-                                 output_dir=f"{w}04_ts2/alkoxide/08_secondary_end_point_opt/")
+    return prep_ts2_endpoint_opt(substrate, int1_dir=f"{w}04_ts2/alkoxide/04_opt_from_rvrs_scan/",
+                                 scan_dir=f"{w}04_ts2/alkoxide/05_secondary_fwd_scan/",
+                                 output_dir=f"{w}04_ts2/alkoxide/06_secondary_end_point_opt/")
 
 
 # ordered pipeline: (numeric key, label, prep fn)
@@ -1730,12 +1658,10 @@ STAGES = [
     ("05f", "int1_b",   prep_int1_b),
     ("05d", "int1H",   prep_int1H),
     ("06", "ts2_scan", prep_ts2_scan),
-    ("06b", "ts2_extended_scan", prep_ts2_extended_scan),
     ("06c", "ts2_endpoint_opt", prep_ts2_endpoint_opt),
     ("06e", "ts2_reverse_scan", prep_ts2_reverse_scan),
     ("06f", "ts2_reverse_min", prep_ts2_reverse_min),
     ("06g", "ts2_scan2", prep_ts2_scan2),
-    ("06h", "ts2_extended_scan2", prep_ts2_extended_scan2),
     ("06i", "ts2_endpoint_opt2", prep_ts2_endpoint_opt2),
     ("06d", "ts2H_scan", prep_ts2H_scan),
     ("07", "int2",    prep_int2),
