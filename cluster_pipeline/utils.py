@@ -2087,6 +2087,114 @@ def run_ase_uma_neb(predictor, output_dir, initial_structure, final_structure,
 
 
 # ---------------------------------------------------------------------------
+# Reproducible records of the in-process Ase runs
+#
+# The write_ase_uma_* templates above are hand-maintained copies of the runners,
+# and had drifted (UMA model/inference preset, step caps, Calpha tethers, extra
+# outputs). write_ase_uma_record instead renders a standalone script that embeds
+# the runner source itself (inspect.getsource) and calls it with the exact
+# kwargs the driver passed, so re-running UMA_*.py in a stage dir repeats the
+# stage as it ran. Later edits to utils.py don't change an already-written record.
+# ---------------------------------------------------------------------------
+_RECORD_KINDS = {
+    # kind: (script, submit script, runner, helper functions it needs)
+    "opt": ("UMA_Opt.py", "submit_uma_opt.sh", "run_ase_uma_opt", ()),
+    "scan": ("UMA_Scan.py", "submit_uma_scan.sh", "run_ase_uma_scan",
+             ("_set_bond_length",)),
+    "neb": ("UMA_NEB.py", "submit_uma_neb.sh", "run_ase_uma_neb", ()),
+}
+
+
+def _plain(value):
+    """Recursively cast numpy scalars/arrays to builtin types so repr() is a
+    valid, exactly round-tripping Python literal."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(_plain(v) for v in value)
+    if isinstance(value, np.ndarray):
+        return _plain(value.tolist())
+    if isinstance(value, np.generic):
+        return value.item()
+    return value
+
+
+def write_ase_uma_record(kind, output_dir, device, job_name, model, inference_settings,
+                         **run_kwargs):
+    """Render UMA_{Opt,Scan,NEB}.py + its submit script into output_dir such that
+    running the script reproduces the in-process run_ase_uma_<kind>(predictor,
+    output_dir, **run_kwargs) call exactly.
+
+    run_kwargs must be the same dict the driver hands the runner (including
+    max_steps and tethers). FROZEN_ATOMS / CHARGE / MULT are top-level literals
+    so read_uma_opt_params can recover them from UMA_Opt.py.
+    """
+    import inspect
+    script_name, submit_name, runner, helpers = _RECORD_KINDS[kind]
+    device, ase_device = _resolve_device(device)
+    kw = _plain(dict(run_kwargs))
+    kw["frozen_atoms"] = sorted(kw["frozen_atoms"]) if kw.get("frozen_atoms") else []
+    frozen, charge, mult = kw.pop("frozen_atoms"), kw.pop("charge"), kw.pop("mult")
+    if kw.get("tethers"):
+        kw["tethers"] = [(i, k, list(p)) for i, k, p in kw["tethers"]]
+
+    funcs = (load_uma_predictor, _prime_atoms, _write_plain_xyz, _tether_constraints,
+             *(globals()[h] for h in helpers), globals()[runner])
+    helper_src = "\n\n".join(inspect.getsource(f).rstrip() for f in funcs)
+    kw_lines = "".join(f"    {k}={v!r},\n" for k, v in kw.items())
+
+    script = f'''#!{UMA_PYTHON}
+"""Record of the UMA {kind} run in this directory, written by DMC_Full_Run.py.
+
+Re-running this script repeats the stage exactly as the driver ran it: the
+runner below is a verbatim snapshot of utils.{runner} at write time, and every
+argument (model, inference preset, step caps, tethers, atom indices, ...) is
+spelled out in the settings block. Inputs are read from the working directory.
+"""
+import os
+
+import numpy as np
+
+_PDB_ARRAY_KEYS = {_PDB_ARRAY_KEYS!r}
+
+
+{helper_src}
+
+
+# ── run settings (0-based atom indices) ─────────────────────────────────
+FROZEN_ATOMS = {frozen!r}
+CHARGE = {charge!r}
+MULT = {mult!r}
+MODEL = {model!r}
+INFERENCE_SETTINGS = {inference_settings!r}
+DEVICE = {ase_device!r}                    # "cuda" (GPU node) or "cpu"
+RUN_KWARGS = dict(
+{kw_lines})
+
+
+def main():
+    predictor = load_uma_predictor(model=MODEL, device=DEVICE,
+                                   inference_settings=INFERENCE_SETTINGS)
+    {runner}(predictor, ".", frozen_atoms=FROZEN_ATOMS, charge=CHARGE, mult=MULT,
+{" " * (len(runner) + 5)}**RUN_KWARGS)
+
+
+if __name__ == "__main__":
+    main()
+'''
+    with open(os.path.join(output_dir, script_name), "w") as f:
+        f.write(script)
+
+    if kind == "neb":
+        first, extra = run_kwargs["initial_structure"], [run_kwargs["final_structure"]]
+    else:
+        first, extra = run_kwargs["input_structure"], None
+    _render_uma_submit(output_dir, submit_name, device, job_name, first,
+                       script_name, extra_inputs=extra)
+    print(f"Wrote ASE UMA {device.upper()} {kind} record to {output_dir}")
+
+
+# ---------------------------------------------------------------------------
 # Orca + UMA — the same UMA potential as the Ase path above, but driven by
 # ORCA's own 'ExtOpt Opt' / relaxed-Scan / NEB-TS machinery instead of ASE's.
 # ORCA calls out to UMA_client.py (its 'ExtOpt' external-optimizer hook),

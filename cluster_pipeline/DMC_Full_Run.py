@@ -129,6 +129,8 @@ TS1_SCAN_O1_HN4A = False # optional second coordinate on the ts1 scan
 TS1_O1_HN4A_END = 1.7   # Angstroms, target O1...HN4A distance at scan end
 TS2_CC_END = 3.5    # Angstroms, C–C bond broken / CO2 released
 PT_OH_END = 1.0    # Angstroms, 06a proton-transfer scan end O1...H distance
+PT_SCAN_GLH_N1 = True   # 06a: scan GLH613 HE2 -> INI N1' in lockstep with the N4'-H -> O1 transfer
+PT_N1_HE2_END = 1.05    # Angstroms, 06a target N1'...HE2 distance at scan end (N-H bond)
 TS2_REVERSE_END = None  # Angstroms, 06e reverse scan end C2-C3 distance; None = int1's own C2-C3
 REVERSE2_MIN_MAX_DIST = 2.0  # Angstroms; 06f start = lowest-energy ts2 reverse-scan point with C2-C3 below this
 SCAN_STEP = 0.1    # Angstroms per relaxed-scan step (finer = stays in-basin)
@@ -476,9 +478,18 @@ def _orca_nprocs():
 
 # ---------------------------------------------------------------------------
 # per-job-type Ase/Orca dispatch — each prep_* stage calls one of these
-# instead of write_ase_uma_*/write_orca_uma_* directly, so BACKEND[...] is
+# instead of write_ase_uma_record/write_orca_uma_* directly, so BACKEND[...] is
 # the single place that decides which driver runs the UMA potential
 # ---------------------------------------------------------------------------
+def _write_ase_record(kind, output_dir, job_name, run_kwargs):
+    """Render UMA_{Opt,Scan,NEB}.py for an Ase stage from the very kwargs the
+    in-process runner gets (called after tethers are added), so the script in the
+    stage dir reproduces the run — see utils.write_ase_uma_record."""
+    write_ase_uma_record(kind, output_dir=output_dir, device=UMA_DEVICE,
+                         job_name=job_name, model=UMA_MODEL,
+                         inference_settings=UMA_INFERENCE, **run_kwargs)
+
+
 def _do_opt(output_dir, frozen_atoms, charge, mult, input_structure,
            output_structure, job_name, label):
     if BACKEND["opt"] == "orca":
@@ -495,14 +506,11 @@ def _do_opt(output_dir, frozen_atoms, charge, mult, input_structure,
         run_kwargs = dict(frozen_atoms=frozen_atoms, charge=charge, mult=mult,
                           input_structure=input_structure,
                           output_structure=output_structure,
-                          fmax=FMAX, maxstep=MAXSTEP, alpha=ALPHA)
-        write_ase_uma_opt(output_dir=output_dir, device=UMA_DEVICE,
-                          job_name=job_name, **run_kwargs)
-        # the step cap and Calpha tethers only reach the in-process runner (the
-        # rendered record script keeps its template default and has no tethers)
-        run_kwargs = dict(run_kwargs, max_steps=MAX_STEPS_OPT)
+                          fmax=FMAX, maxstep=MAXSTEP, alpha=ALPHA,
+                          max_steps=MAX_STEPS_OPT)
         if PREBUILT_CLUSTER:
             run_kwargs["tethers"] = _ca_tethers(os.path.join(output_dir, input_structure))
+        _write_ase_record("opt", output_dir, job_name, run_kwargs)
         kind = "opt"
     return CalcSpec(kind, output_dir,
                     os.path.join(output_dir, output_structure), run_kwargs)
@@ -515,11 +523,11 @@ def _do_scan(output_dir, atom1, atom2, r_start, r_end, n_points, frozen_atoms,
             angle_target_dist=None):
     """angle_start is only used by the Orca path (its Scan block needs an
     explicit start value baked into the .inp); the Ase path measures its own
-    starting angle at run time (see write_ase_uma_scan's angle_target_dist).
+    starting angle at run time (see run_ase_uma_scan's angle_target_dist).
 
     atom3/atom4/r_start2/r_end2 : optional second bond scanned in lockstep
     with atom1/atom2 (all four must be given together) — see
-    write_ase_uma_scan / write_orca_uma_scan.
+    run_ase_uma_scan / write_orca_uma_scan.
     """
     if BACKEND["scan"] == "orca":
         run_kwargs = dict(atom1=atom1, atom2=atom2, r_start=r_start, r_end=r_end,
@@ -544,12 +552,10 @@ def _do_scan(output_dir, atom1, atom2, r_start, r_end, n_points, frozen_atoms,
                           angle_atoms=angle_atoms,
                           angle_end=angle_end, angle_target_dist=angle_target_dist,
                           fmax=FMAX if FMAX_SCAN is None else FMAX_SCAN,
-                          maxstep=MAXSTEP, alpha=ALPHA)
-        write_ase_uma_scan(output_dir=output_dir, device=UMA_DEVICE,
-                           job_name=job_name, **run_kwargs)
-        run_kwargs = dict(run_kwargs, max_steps=MAX_STEPS_SCAN)
+                          maxstep=MAXSTEP, alpha=ALPHA, max_steps=MAX_STEPS_SCAN)
         if PREBUILT_CLUSTER:
             run_kwargs["tethers"] = _ca_tethers(os.path.join(output_dir, input_structure))
+        _write_ase_record("scan", output_dir, job_name, run_kwargs)
         kind = "scan"
     return CalcSpec(kind, output_dir,
                     os.path.join(output_dir, output_structure), run_kwargs)
@@ -588,11 +594,9 @@ def _do_neb(output_dir, initial_structure, final_structure, frozen_atoms,
                           output_structure=output_structure,
                           n_images=N_IMAGES if N_IMAGES is not None else 8,
                           fmax=NEB_FMAX, max_steps=NEB_MAX_STEPS)
-        write_ase_uma_neb(output_dir=output_dir, device=UMA_DEVICE,
-                          job_name=job_name, **run_kwargs)
         if PREBUILT_CLUSTER:
-            run_kwargs = dict(run_kwargs, tethers=_ca_tethers(
-                os.path.join(output_dir, initial_structure)))
+            run_kwargs["tethers"] = _ca_tethers(os.path.join(output_dir, initial_structure))
+        _write_ase_record("neb", output_dir, job_name, run_kwargs)
         kind = "neb"
     return CalcSpec(kind, output_dir,
                     os.path.join(output_dir, output_structure), run_kwargs)
@@ -1736,6 +1740,22 @@ def prep_ts2_pt_scan(substrate):
     oh_distance = round(oh_distance, 3)
     num_steps = int(abs(oh_distance - PT_OH_END) / SCAN_STEP) + 1
 
+    # optional second lockstep coordinate: GLH613 HE2 -> INI N1' (same number of points)
+    second_bond_kwargs = {}
+    if PT_SCAN_GLH_N1:
+        he2 = int1_u.select_atoms("resname GLH and resnum 613 and name HE2")
+        if len(he2) != 1:
+            raise ValueError(f"expected exactly 1 GLH613 HE2 atom, found {len(he2)}")
+        n1 = ini_u.select_atoms("name N1'")      # pyrimidine N1' (get_ini_indexes' "N1" is the thiazolium N)
+        if len(n1) != 1:
+            raise ValueError(f"expected exactly 1 N1' atom in INI, found {len(n1)}")
+        n1_index = n1[0].index
+        n1_he2_distance = round(float(np.linalg.norm(he2[0].position - n1[0].position)), 3)
+        second_bond_kwargs = dict(atom3=he2[0].index, atom4=n1_index,
+                                  r_start2=n1_he2_distance, r_end2=PT_N1_HE2_END)
+        print(f"[06a] HE2(GLH613)...N1' {n1_he2_distance:.3f} -> {PT_N1_HE2_END:.3f} Ang "
+              f"(lockstep with O1...H)")
+
     opt_params = read_uma_opt_params(int1_dir)
     _write_active_region(int1_u, opt_params["frozen_atoms"], output_dir, "ts2_pt_scan")
     shutil.copy(int1_file, os.path.join(output_dir, input_file))
@@ -1747,7 +1767,8 @@ def prep_ts2_pt_scan(substrate):
                     frozen_atoms=opt_params["frozen_atoms"],
                     charge=opt_params["charge"], mult=opt_params["mult"],
                     input_structure=input_file, output_structure="scan.final.pdb",
-                    job_name=f"ts2pt-{substrate}", label="ts2_pt_scan")
+                    job_name=f"ts2pt-{substrate}", label="ts2_pt_scan",
+                    **second_bond_kwargs)
 
 
 def prep_ts2_pt_opt(substrate):
