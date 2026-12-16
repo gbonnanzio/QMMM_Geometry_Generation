@@ -30,6 +30,9 @@ Stage order and I/O (H = HEAD_DIR, s = substrate):
     06f ts2 min       04_ts2/alkoxide/03_rvrs_scan/*      -> {H}/{s}/04_ts2/alkoxide/04_opt_from_rvrs_scan/int1.final.pdb
        (lowest reverse-scan point with C2-C3 < REVERSE2_MIN_MAX_DIST, free opt)
     06g/i             06/06c again from 04_ts2/alkoxide/04_opt_from_rvrs_scan -> 04_ts2/alkoxide/{05_secondary_fwd_scan,06_secondary_end_point_opt}
+    06a ts2 alcohol PT  int1/int1.final.pdb       -> {H}/{s}/04_ts2/alcohol/01_proton_transfer_scan/scan.final.pdb
+       (move the N4' NH2 hydrogen nearest O1 onto O1; 06a2 frees the endpoint -> 02_proton_transfer_opt/int1.final.pdb)
+    A06 A06c A06e A06f A06g A06i   06 06c 06e 06f 06g 06i again on the alcohol int1 -> 04_ts2/alcohol/{03_fwd_scan..08_secondary_end_point_opt}
     06d ts2H scan     int1H/int1H.final.pdb      -> {H}/{s}/ts2H/scan/scan.final.pdb
        (decarboxylation scan from the protonated Int1)
     07 int2 opt   ts2/scan/scan.final.pdb  -> {H}/{s}/int2/int2.final.pdb
@@ -125,6 +128,7 @@ TS1_CC_END = 1.53   # Angstroms, C–C bond fully formed
 TS1_SCAN_O1_HN4A = False # optional second coordinate on the ts1 scan
 TS1_O1_HN4A_END = 1.7   # Angstroms, target O1...HN4A distance at scan end
 TS2_CC_END = 3.5    # Angstroms, C–C bond broken / CO2 released
+PT_OH_END = 1.0    # Angstroms, 06a proton-transfer scan end O1...H distance
 TS2_REVERSE_END = None  # Angstroms, 06e reverse scan end C2-C3 distance; None = int1's own C2-C3
 REVERSE2_MIN_MAX_DIST = 2.0  # Angstroms; 06f start = lowest-energy ts2 reverse-scan point with C2-C3 below this
 SCAN_STEP = 0.1    # Angstroms per relaxed-scan step (finer = stays in-basin)
@@ -676,6 +680,40 @@ def _select_int1(working_dir):
     return _pick_lowest(cands, "int1")[1]
 
 
+# ts2 branches under 04_ts2/: "alkoxide" decarboxylates the alkoxide int1 directly;
+# "alcohol" first moves an H from the TPP N4' amino group onto the alkoxide O1
+# (06a / 06a2) and then repeats the same ts2 steps from that alcohol "int1".
+TS2_DIRS = {
+    "alkoxide": dict(fwd="01_fwd_scan", endpt="02_end_point_opt", rvrs="03_rvrs_scan",
+                     rmin="04_opt_from_rvrs_scan", fwd2="05_secondary_fwd_scan",
+                     endpt2="06_secondary_end_point_opt"),
+    "alcohol": dict(pt_scan="01_proton_transfer_scan", pt_opt="02_proton_transfer_opt",
+                    fwd="03_fwd_scan", endpt="04_end_point_opt", rvrs="05_rvrs_scan",
+                    rmin="06_opt_from_rvrs_scan", fwd2="07_secondary_fwd_scan",
+                    endpt2="08_secondary_end_point_opt"),
+}
+
+
+def _ts2_dir(working_dir, branch, key):
+    return f"{working_dir}04_ts2/{branch}/{TS2_DIRS[branch][key]}/"
+
+
+def _ts2_int1_dir(working_dir, branch):
+    """Directory holding the branch's int1.final.pdb + UMA_Opt.py record."""
+    if branch == "alcohol":
+        return _ts2_dir(working_dir, "alcohol", "pt_opt")
+    return _select_int1(working_dir)
+
+
+def _ts2_index_pdb(working_dir, branch, default_pdb):
+    """PDB used to locate the INI atoms by get_ini_indexes. The alcohol branch always
+    uses the alkoxide int1 (its C-O bond is the one get_ini_indexes' distance
+    thresholds expect); atom order is identical, so indices carry over directly."""
+    if branch == "alcohol":
+        return f"{_select_int1(working_dir)}int1.final.pdb"
+    return default_pdb
+
+
 # ---------------------------------------------------------------------------
 # STAGE 03 — DMC stationary opt from the MD frame
 # ---------------------------------------------------------------------------
@@ -1105,13 +1143,13 @@ def prep_int1H(substrate):
 # ---------------------------------------------------------------------------
 # STAGE 06 — ts2 relaxed scan (C–C break / CO2 release) from int1
 # ---------------------------------------------------------------------------
-def prep_ts2_scan(substrate, input_dir=None, output_dir=None):
+def prep_ts2_scan(substrate, input_dir=None, output_dir=None, branch="alkoxide"):
     import shutil
     intermediate = "INI"
     input_file = "int1.final.pdb"
     rxn_dir = f"{HEAD_DIR}{substrate}/"
-    input_dir = input_dir or _select_int1(rxn_dir)
-    output_dir = output_dir or f"{rxn_dir}04_ts2/alkoxide/01_fwd_scan/"
+    input_dir = input_dir or _ts2_int1_dir(rxn_dir, branch)
+    output_dir = output_dir or _ts2_dir(rxn_dir, branch, "fwd")
     os.makedirs(output_dir, exist_ok=True)
 
     int1_file = f"{input_dir}{input_file}"
@@ -1119,20 +1157,23 @@ def prep_ts2_scan(substrate, input_dir=None, output_dir=None):
         raise FileNotFoundError(f"{int1_file} not found — run the Int1 opt (05) first")
     int1_u = mda.Universe(int1_file)
 
-    ini_resnum = int1_u.select_atoms("resname " + intermediate).residues[0].resnum
-    ini_u = int1_u.select_atoms(f"resnum {ini_resnum}")
+    index_u = mda.Universe(_ts2_index_pdb(rxn_dir, branch, int1_file))
+    ini_resnum = index_u.select_atoms("resname " + intermediate).residues[0].resnum
+    ini_u = index_u.select_atoms(f"resnum {ini_resnum}")
     ini_indexes = get_ini_indexes(ini_u)
 
+    # indices come from index_u, positions from the structure actually scanned
+    # (the same file unless branch == "alcohol")
     c2_index = ini_u[ini_indexes["C2"]].index          # ketone carbon
-    c2_position = ini_u[ini_indexes["C2"]].position
+    c2_position = int1_u.atoms[c2_index].position
     c3_index = ini_u[ini_indexes["C3"]].index          # leaving-CO2 carbon
-    c3_position = ini_u[ini_indexes["C3"]].position
+    c3_position = int1_u.atoms[c3_index].position
 
     # drive the CO2 O–C3–O angle toward linear in step with the C2–C3 scan
     o1_co2_index = ini_u[ini_indexes["CO2_0"]].index
-    o1_co2_position = ini_u[ini_indexes["CO2_0"]].position
+    o1_co2_position = int1_u.atoms[o1_co2_index].position
     o2_co2_index = ini_u[ini_indexes["CO2_1"]].index
-    o2_co2_position = ini_u[ini_indexes["CO2_1"]].position
+    o2_co2_position = int1_u.atoms[o2_co2_index].position
     co2_angle_atoms = (o1_co2_index, c3_index, o2_co2_index)  # C3 = vertex
     # only needed by the Orca path, whose Scan block needs an explicit start
     # value baked into the .inp (the Ase path measures its own start at run time)
@@ -1161,12 +1202,13 @@ def prep_ts2_scan(substrate, input_dir=None, output_dir=None):
 # as the NEB product endpoint in stage 10 when present, in place of the raw
 # scan frame)
 # ---------------------------------------------------------------------------
-def prep_ts2_endpoint_opt(substrate, int1_dir=None, scan_dir=None, output_dir=None):
+def prep_ts2_endpoint_opt(substrate, int1_dir=None, scan_dir=None, output_dir=None,
+                          branch="alkoxide"):
     import shutil
     working_dir = f"{HEAD_DIR}{substrate}/"
-    int1_dir = int1_dir or _select_int1(working_dir)
-    scan_dir = scan_dir or f"{working_dir}04_ts2/alkoxide/01_fwd_scan/"
-    output_dir = output_dir or f"{working_dir}04_ts2/alkoxide/02_end_point_opt/"
+    int1_dir = int1_dir or _ts2_int1_dir(working_dir, branch)
+    scan_dir = scan_dir or _ts2_dir(working_dir, branch, "fwd")
+    output_dir = output_dir or _ts2_dir(working_dir, branch, "endpt")
     os.makedirs(output_dir, exist_ok=True)
 
     scan_final_pdb = f"{scan_dir}scan.final.pdb"
@@ -1547,20 +1589,21 @@ def prep_int1_b(substrate):
 # C2-C3 distance is driven back in to int1's own C2-C3 distance (TS2_REVERSE_END),
 # no angle constraint
 # ---------------------------------------------------------------------------
-def prep_ts2_reverse_scan(substrate):
+def prep_ts2_reverse_scan(substrate, branch="alkoxide"):
     import shutil
     working_dir = f"{HEAD_DIR}{substrate}/"
-    int1_dir = _select_int1(working_dir)
-    product_pdb = f"{working_dir}04_ts2/alkoxide/02_end_point_opt/decarboxylation.final.pdb"
-    output_dir = f"{working_dir}04_ts2/alkoxide/03_rvrs_scan/"
+    int1_dir = _ts2_int1_dir(working_dir, branch)
+    product_pdb = f"{_ts2_dir(working_dir, branch, 'endpt')}decarboxylation.final.pdb"
+    output_dir = _ts2_dir(working_dir, branch, "rvrs")
     os.makedirs(output_dir, exist_ok=True)
     if not os.path.exists(product_pdb):
         raise FileNotFoundError(f"{product_pdb} not found — run the ts2 endpoint opt (06c) first")
 
     # C2/C3 indices from int1 (bond intact there; get_ini_indexes cannot find them on the product)
     int1_u = mda.Universe(f"{int1_dir}int1.final.pdb")
-    ini_resnum = int1_u.select_atoms("resname INI").residues[0].resnum
-    ini_u = int1_u.select_atoms(f"resnum {ini_resnum}")
+    index_u = mda.Universe(_ts2_index_pdb(working_dir, branch, f"{int1_dir}int1.final.pdb"))
+    ini_resnum = index_u.select_atoms("resname INI").residues[0].resnum
+    ini_u = index_u.select_atoms(f"resnum {ini_resnum}")
     ini_indexes = get_ini_indexes(ini_u)
     c2_index = ini_u[ini_indexes["C2"]].index
     c3_index = ini_u[ini_indexes["C3"]].index
@@ -1592,12 +1635,12 @@ def prep_ts2_reverse_scan(substrate):
 # with C2-C3 below REVERSE2_MIN_MAX_DIST, free-optimized (a reactant candidate for
 # the ts2 NEB and the start of the second ts2 forward scan). 04_ts2/alkoxide/04_opt_from_rvrs_scan/
 # ---------------------------------------------------------------------------
-def prep_ts2_reverse_min(substrate):
+def prep_ts2_reverse_min(substrate, branch="alkoxide"):
     import shutil
     working_dir = f"{HEAD_DIR}{substrate}/"
-    int1_dir = _select_int1(working_dir)
-    scan_dir = f"{working_dir}04_ts2/alkoxide/03_rvrs_scan/"
-    output_dir = f"{working_dir}04_ts2/alkoxide/04_opt_from_rvrs_scan/"
+    int1_dir = _ts2_int1_dir(working_dir, branch)
+    scan_dir = _ts2_dir(working_dir, branch, "rvrs")
+    output_dir = _ts2_dir(working_dir, branch, "rmin")
     os.makedirs(output_dir, exist_ok=True)
 
     if BACKEND["scan"] != "ase":
@@ -1634,17 +1677,109 @@ def prep_ts2_reverse_min(substrate):
 # ---------------------------------------------------------------------------
 # STAGE 06g / 06i — the 06 / 06c recipe again from the 06f minimum
 # ---------------------------------------------------------------------------
-def prep_ts2_scan2(substrate):
+def prep_ts2_scan2(substrate, branch="alkoxide"):
     w = f"{HEAD_DIR}{substrate}/"
-    return prep_ts2_scan(substrate, input_dir=f"{w}04_ts2/alkoxide/04_opt_from_rvrs_scan/",
-                         output_dir=f"{w}04_ts2/alkoxide/05_secondary_fwd_scan/")
+    return prep_ts2_scan(substrate, input_dir=_ts2_dir(w, branch, "rmin"),
+                         output_dir=_ts2_dir(w, branch, "fwd2"), branch=branch)
 
 
-def prep_ts2_endpoint_opt2(substrate):
+def prep_ts2_endpoint_opt2(substrate, branch="alkoxide"):
     w = f"{HEAD_DIR}{substrate}/"
-    return prep_ts2_endpoint_opt(substrate, int1_dir=f"{w}04_ts2/alkoxide/04_opt_from_rvrs_scan/",
-                                 scan_dir=f"{w}04_ts2/alkoxide/05_secondary_fwd_scan/",
-                                 output_dir=f"{w}04_ts2/alkoxide/06_secondary_end_point_opt/")
+    return prep_ts2_endpoint_opt(substrate, int1_dir=_ts2_dir(w, branch, "rmin"),
+                                 scan_dir=_ts2_dir(w, branch, "fwd2"),
+                                 output_dir=_ts2_dir(w, branch, "endpt2"), branch=branch)
+
+
+# ---------------------------------------------------------------------------
+# STAGE 06a / 06a2 — alcohol branch entry: the TPP N4' amino hydrogen closest to
+# the alkoxide O1 is transferred to O1. 06a scans O1...H down to PT_OH_END (the
+# N4'-H bond follows freely); 06a2 frees the endpoint. Net charge/multiplicity and
+# atom order are unchanged (the H stays in the INI residue; only its position
+# moves), so int1's frozen atoms and charge carry over. 06a2 writes int1.final.pdb
+# so the downstream alcohol stages read it like an int1.
+# ---------------------------------------------------------------------------
+def _closest_n4_hydrogen(ini_u, o1_index):
+    """Index of the amino hydrogen (bonded to N4') nearest O1, plus its O1 distance."""
+    n4 = ini_u.select_atoms("name N4'")
+    if len(n4) != 1:
+        raise ValueError(f"expected exactly 1 N4' atom in INI, found {len(n4)}")
+    hs = [a for a in ini_u.atoms if a.name.startswith("H")
+          and np.linalg.norm(a.position - n4[0].position) < 1.3]
+    if not hs:
+        raise ValueError("no hydrogens bonded to N4' found")
+    o1_pos = ini_u.universe.atoms[o1_index].position
+    dists = [float(np.linalg.norm(a.position - o1_pos)) for a in hs]
+    best = int(np.argmin(dists))
+    print(f"[06a] N4' hydrogens: "
+          + ", ".join(f"{a.name}={d:.2f}A" for a, d in zip(hs, dists))
+          + f" -> transferring {hs[best].name}")
+    return hs[best].index, dists[best]
+
+
+def prep_ts2_pt_scan(substrate):
+    import shutil
+    input_file = "int1.final.pdb"
+    working_dir = f"{HEAD_DIR}{substrate}/"
+    int1_dir = _select_int1(working_dir)
+    output_dir = _ts2_dir(working_dir, "alcohol", "pt_scan")
+    os.makedirs(output_dir, exist_ok=True)
+
+    int1_file = f"{int1_dir}{input_file}"
+    if not os.path.exists(int1_file):
+        raise FileNotFoundError(f"{int1_file} not found — run the Int1 opt (05) first")
+    int1_u = mda.Universe(int1_file)
+    ini_resnum = int1_u.select_atoms("resname INI").residues[0].resnum
+    ini_u = int1_u.select_atoms(f"resnum {ini_resnum}")
+    ini_indexes = get_ini_indexes(ini_u)
+    o1_index = ini_u[ini_indexes["O1"]].index          # alkoxide oxygen
+    h_index, oh_distance = _closest_n4_hydrogen(ini_u, o1_index)
+    oh_distance = round(oh_distance, 3)
+    num_steps = int(abs(oh_distance - PT_OH_END) / SCAN_STEP) + 1
+
+    opt_params = read_uma_opt_params(int1_dir)
+    _write_active_region(int1_u, opt_params["frozen_atoms"], output_dir, "ts2_pt_scan")
+    shutil.copy(int1_file, os.path.join(output_dir, input_file))
+    print(f"[06a] O1...H {oh_distance:.3f} -> {PT_OH_END:.3f} Ang ({num_steps} points), "
+          f"charge {opt_params['charge']}, multiplicity {opt_params['mult']}")
+
+    return _do_scan(output_dir=output_dir, atom1=o1_index, atom2=h_index,
+                    r_start=oh_distance, r_end=PT_OH_END, n_points=num_steps,
+                    frozen_atoms=opt_params["frozen_atoms"],
+                    charge=opt_params["charge"], mult=opt_params["mult"],
+                    input_structure=input_file, output_structure="scan.final.pdb",
+                    job_name=f"ts2pt-{substrate}", label="ts2_pt_scan")
+
+
+def prep_ts2_pt_opt(substrate):
+    import shutil
+    working_dir = f"{HEAD_DIR}{substrate}/"
+    int1_dir = _select_int1(working_dir)
+    scan_dir = _ts2_dir(working_dir, "alcohol", "pt_scan")
+    output_dir = _ts2_dir(working_dir, "alcohol", "pt_opt")
+    os.makedirs(output_dir, exist_ok=True)
+
+    scan_final_pdb = f"{scan_dir}scan.final.pdb"
+    if not os.path.exists(scan_final_pdb):
+        raise FileNotFoundError(f"{scan_final_pdb} not found — run the proton-transfer scan (06a) first")
+    input_file = "scan.final.pdb"
+    shutil.copy(scan_final_pdb, os.path.join(output_dir, input_file))
+    opt_params = read_uma_opt_params(int1_dir)
+    _write_active_region(mda.Universe(scan_final_pdb), opt_params["frozen_atoms"],
+                         output_dir, "ts2_pt_opt")
+    print(f"Charge {opt_params['charge']}, multiplicity {opt_params['mult']}")
+
+    return _do_opt(output_dir=output_dir, frozen_atoms=opt_params["frozen_atoms"],
+                   charge=opt_params["charge"], mult=opt_params["mult"],
+                   input_structure=input_file, output_structure="int1.final.pdb",
+                   job_name=f"ts2ptopt-{substrate}", label="ts2_pt_opt")
+
+
+# alcohol-branch variants of 06 / 06c / 06e / 06f / 06g / 06i
+def _alcohol(prep):
+    def run(substrate):
+        return prep(substrate, branch="alcohol")
+    run.__name__ = prep.__name__ + "_alcohol"
+    return run
 
 
 # ordered pipeline: (numeric key, label, prep fn)
@@ -1663,6 +1798,14 @@ STAGES = [
     ("06f", "ts2_reverse_min", prep_ts2_reverse_min),
     ("06g", "ts2_scan2", prep_ts2_scan2),
     ("06i", "ts2_endpoint_opt2", prep_ts2_endpoint_opt2),
+    ("06a", "ts2_pt_scan", prep_ts2_pt_scan),
+    ("06a2", "ts2_pt_opt", prep_ts2_pt_opt),
+    ("A06", "alcohol_ts2_scan", _alcohol(prep_ts2_scan)),
+    ("A06c", "alcohol_ts2_endpoint_opt", _alcohol(prep_ts2_endpoint_opt)),
+    ("A06e", "alcohol_ts2_reverse_scan", _alcohol(prep_ts2_reverse_scan)),
+    ("A06f", "alcohol_ts2_reverse_min", _alcohol(prep_ts2_reverse_min)),
+    ("A06g", "alcohol_ts2_scan2", _alcohol(prep_ts2_scan2)),
+    ("A06i", "alcohol_ts2_endpoint_opt2", _alcohol(prep_ts2_endpoint_opt2)),
     ("06d", "ts2H_scan", prep_ts2H_scan),
     ("07", "int2",    prep_int2),
     ("08", "int2H",   prep_int2H),
